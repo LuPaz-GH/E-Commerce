@@ -8,7 +8,7 @@
   NODE_VERSION = "22"
   # Dirección del servidor publicado en Render. Cambiala por la tuya (sin "/" al final).
   # También se puede cargar en Netlify: Site configuration > Environment variables.
-  VITE_API_URL = "https://mitienda-api.onrender.com"
+  VITE_API_URL = "https://mitienda-api-1px6.onrender.com"
 
 # La tienda tiene varias pantallas (/carrito, /producto/5, /admin...): siempre se sirve index.html.
 [[redirects]]
