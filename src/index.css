@@ -1343,3 +1343,33 @@ a.product-card:hover .img-main {
 .shelf-more:hover i {
   transform: translateX(3px);
 }
+
+/* Franja de aviso arriba de todo (Configuración > Aviso arriba de todo) */
+.demo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem 0.9rem;
+  padding: 0.45rem 1rem;
+  background: #000;
+  border-bottom: 1px solid var(--line);
+  color: #e9e9ec;
+  font-size: 0.875rem;
+  text-align: center;
+}
+.demo-banner-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.75rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.demo-banner-link:hover {
+  background: var(--accent-hover);
+  color: #fff;
+}

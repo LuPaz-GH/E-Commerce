@@ -31,6 +31,7 @@ router.get('/config', (req, res) => {
     pickupAddress: s.pickupAddress,
     transferInfo: s.transferInfo,
     installments: s.installments > 1 ? s.installments : 0,
+    demoBanner: s.demoBanner,
   })
 })
 

@@ -19,6 +19,8 @@ const defaults = () => ({
   pickupAddress: PICKUP_ADDRESS,
   transferInfo: TRANSFER_INFO,
   installments: INSTALLMENTS > 1 ? INSTALLMENTS : 0,
+  // Franja arriba de todo (por ejemplo "Tienda de demostración"). Vacío = no se muestra.
+  demoBanner: '',
 })
 
 // Se guardan en memoria: se leen de la base al arrancar y se actualizan al guardar desde el panel.
@@ -81,6 +83,7 @@ export function parseSettings(body = {}) {
     pickupAddress: text(body.pickupAddress, 200),
     transferInfo: text(body.transferInfo, 1000),
     installments: integer(body.installments || 0, 'Las cuotas deben ser un número entre 0 y 24.', { max: 24 }),
+    demoBanner: text(body.demoBanner, 200, 'El aviso de arriba puede tener hasta 200 caracteres.'),
   }
 }
 

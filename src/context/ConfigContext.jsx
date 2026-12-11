@@ -10,6 +10,7 @@ const FALLBACK = {
   pickupAddress: '',
   transferInfo: '',
   installments: 0,
+  demoBanner: '',
 }
 
 const ConfigContext = createContext(FALLBACK)

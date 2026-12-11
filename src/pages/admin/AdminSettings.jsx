@@ -76,6 +76,11 @@ export default function AdminSettings() {
           <Form.Control placeholder="5491112345678" {...field('whatsapp')} />
           <Form.Text>Con código de país y área, sin 0 ni 15. Vacío = no se muestra el botón de WhatsApp.</Form.Text>
         </Form.Group>
+        <Form.Group as={Col} md={12} controlId="s-demo">
+          <Form.Label>Aviso arriba de todo</Form.Label>
+          <Form.Control maxLength={200} placeholder="Ej.: Tienda de demostración: los productos no están a la venta." {...field('demoBanner')} />
+          <Form.Text>Se muestra en una franja arriba de la tienda, con un botón a tu WhatsApp. Vacío = no se muestra.</Form.Text>
+        </Form.Group>
       </Section>
 
       <Section
