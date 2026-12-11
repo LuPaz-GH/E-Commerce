@@ -21,7 +21,17 @@ export default function Footer() {
               {store.email && (
                 <li><a href={`mailto:${store.email}`}><i className="bi bi-envelope me-2"></i>{store.email}</a></li>
               )}
-              {store.phone && <li><i className="bi bi-telephone me-2"></i>{store.phone}</li>}
+              {store.phone && (
+                <li>
+                  {/* Si hay WhatsApp, el teléfono también abre WhatsApp; si no, llama. */}
+                  <a
+                    href={store.whatsapp ? `https://wa.me/${store.whatsapp}` : `tel:${store.phone.replace(/[^\d+]/g, '')}`}
+                    {...(store.whatsapp ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                  >
+                    <i className="bi bi-telephone me-2"></i>{store.phone}
+                  </a>
+                </li>
+              )}
               {store.whatsapp && (
                 <li>
                   <a href={`https://wa.me/${store.whatsapp}`} target="_blank" rel="noopener noreferrer">
