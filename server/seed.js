@@ -80,9 +80,22 @@ export async function seedDatabase() {
     console.log(`Usuario administrador creado: ${email}`)
   }
 
-  // Aviso si el administrador sigue con la contraseña de ejemplo.
-  const admin = await get("SELECT password_hash FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
+  // Si el administrador sigue con la contraseña de ejemplo y en el .env (o en Render) hay otra,
+  // se cambia sola, junto con el email. Si no hay otra, solo se avisa.
+  const admin = await get("SELECT id, password_hash FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
   if (admin && (await bcrypt.compare('admin123', admin.password_hash))) {
-    console.warn('ATENCIÓN: el administrador usa la contraseña de ejemplo "admin123". Cambiala antes de publicar la tienda.')
+    const newPassword = process.env.ADMIN_PASSWORD ?? ''
+    const newEmail = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase()
+    if (newPassword && newPassword !== 'admin123') {
+      const taken = newEmail && (await get('SELECT id FROM users WHERE email = ? AND id <> ?', [newEmail, admin.id]))
+      await run('UPDATE users SET password_hash = ?, email = COALESCE(?, email), token_version = token_version + 1 WHERE id = ?', [
+        await bcrypt.hash(newPassword, 10),
+        newEmail && !taken ? newEmail : null,
+        admin.id,
+      ])
+      console.log('Se cambió la contraseña de ejemplo del administrador por la de ADMIN_PASSWORD.')
+    } else {
+      console.warn('ATENCIÓN: el administrador usa la contraseña de ejemplo "admin123". Cambiala antes de publicar la tienda.')
+    }
   }
 }
