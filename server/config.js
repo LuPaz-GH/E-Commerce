@@ -20,11 +20,9 @@ export const dbConfig = {
   user: text('DB_USER') || 'root',
   password: env.DB_PASSWORD ?? '',
   database: text('DB_NAME') || 'mitienda',
-  // Aiven exige conexión segura: pegá su "CA certificate" en DB_CA_CERT.
-  ssl: sslEnabled ? (caCert ? { ca: caCert } : { rejectUnauthorized: false }) : undefined,
-}
-if (sslEnabled && !caCert) {
-  console.warn('DB_SSL está activado pero falta DB_CA_CERT: la conexión se cifra, pero sin verificar el certificado del servidor.')
+  // Conexión segura. TiDB Cloud usa un certificado público: alcanza con DB_SSL=true.
+  // Si tu proveedor te da un "CA certificate" propio (por ejemplo Aiven), pegalo en DB_CA_CERT.
+  ssl: sslEnabled ? (caCert ? { ca: caCert } : { minVersion: 'TLSv1.2', rejectUnauthorized: true }) : undefined,
 }
 
 // ---------- Fotos ----------

@@ -85,6 +85,6 @@ export function parseSettings(body = {}) {
 }
 
 export async function saveSettings(values) {
-  await run('INSERT INTO settings (name, value) VALUES (?, ?) AS new ON DUPLICATE KEY UPDATE value = new.value', [KEY, JSON.stringify(values)])
+  await run('REPLACE INTO settings (name, value) VALUES (?, ?)', [KEY, JSON.stringify(values)])
   return loadSettings()
 }

@@ -66,7 +66,9 @@ export async function transaction(fn) {
   }
 }
 
-// Todas las tablas tienen clave primaria (Aiven lo exige).
+// Todas las tablas tienen clave primaria (Aiven y TiDB lo exigen).
+// El comentario /*T![auto_id_cache] ... */ solo lo lee TiDB: hace que los números de pedido sean consecutivos
+// (1, 2, 3...). MySQL lo ignora.
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
     id            INT AUTO_INCREMENT PRIMARY KEY,
@@ -76,7 +78,7 @@ const SCHEMA = [
     role          VARCHAR(20) NOT NULL DEFAULT 'customer',
     token_version INT NOT NULL DEFAULT 0,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS products (
     id               INT AUTO_INCREMENT PRIMARY KEY,
     name             VARCHAR(200) NOT NULL,
@@ -88,7 +90,7 @@ const SCHEMA = [
     description      TEXT NOT NULL,
     created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX (category)
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS product_variants (
     id         INT AUTO_INCREMENT PRIMARY KEY,
     product_id INT NOT NULL,
@@ -96,7 +98,7 @@ const SCHEMA = [
     stock      INT NOT NULL DEFAULT 0,
     position   INT NOT NULL DEFAULT 0,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS orders (
     id              INT AUTO_INCREMENT PRIMARY KEY,
     user_id         INT NOT NULL,
@@ -117,7 +119,7 @@ const SCHEMA = [
     ship_zip        VARCHAR(10) NOT NULL,
     created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id)
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS order_items (
     id           INT AUTO_INCREMENT PRIMARY KEY,
     order_id     INT NOT NULL,
@@ -130,7 +132,7 @@ const SCHEMA = [
     FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
     FOREIGN KEY (variant_id) REFERENCES product_variants(id) ON DELETE SET NULL
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS coupons (
     id           INT AUTO_INCREMENT PRIMARY KEY,
     code         VARCHAR(30) NOT NULL UNIQUE,
@@ -142,7 +144,7 @@ const SCHEMA = [
     expires_at   DATE NULL,
     active       TINYINT NOT NULL DEFAULT 1,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS shipping_zones (
     id       INT AUTO_INCREMENT PRIMARY KEY,
     name     VARCHAR(60) NOT NULL,
@@ -150,7 +152,7 @@ const SCHEMA = [
     zip_to   INT NOT NULL,
     cost     INT NOT NULL,
     days     VARCHAR(60) NOT NULL DEFAULT ''
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS reviews (
     id         INT AUTO_INCREMENT PRIMARY KEY,
     product_id INT NOT NULL,
@@ -161,7 +163,7 @@ const SCHEMA = [
     UNIQUE (product_id, user_id),
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS password_resets (
     id         INT AUTO_INCREMENT PRIMARY KEY,
     user_id    INT NOT NULL,
@@ -169,7 +171,7 @@ const SCHEMA = [
     expires_at DATETIME NOT NULL,
     used       TINYINT NOT NULL DEFAULT 0,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS withdrawal_requests (
     id           INT AUTO_INCREMENT PRIMARY KEY,
     code         VARCHAR(20) NOT NULL UNIQUE,
@@ -180,11 +182,11 @@ const SCHEMA = [
     reason       TEXT NOT NULL,
     status       VARCHAR(20) NOT NULL DEFAULT 'pendiente',
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
   `CREATE TABLE IF NOT EXISTS settings (
     name  VARCHAR(60) PRIMARY KEY,
     value TEXT NOT NULL
-  )`,
+  ) /*T![auto_id_cache] AUTO_ID_CACHE=1 */`,
 ]
 
 /** Conecta, crea la base y las tablas si faltan. Se llama una vez al arrancar. */

@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { all, get, run } from '../db.js'
+import { all, get, run, transaction } from '../db.js'
 import { HttpError, integer, optionalText } from '../http.js'
 import { requireAdmin, requireAuth, optionalAuth } from '../auth.js'
 import { listProducts, getProduct, parseProductInput, saveProduct, hasPurchased } from '../services.js'
@@ -65,11 +65,14 @@ router.post('/:id/reviews', requireAuth, async (req, res) => {
   }
   const rating = integer(req.body?.rating, 'Elegí una calificación de 1 a 5 estrellas.', { min: 1, max: 5 })
   const comment = optionalText(req.body?.comment, 1000)
-  await run(
-    `INSERT INTO reviews (product_id, user_id, rating, comment) VALUES (?, ?, ?, ?) AS new
-     ON DUPLICATE KEY UPDATE rating = new.rating, comment = new.comment, created_at = CURRENT_TIMESTAMP`,
-    [productId, req.user.id, rating, comment]
-  )
+  await transaction(async () => {
+    const existing = await get('SELECT id FROM reviews WHERE product_id = ? AND user_id = ? FOR UPDATE', [productId, req.user.id])
+    if (existing) {
+      await run('UPDATE reviews SET rating = ?, comment = ?, created_at = CURRENT_TIMESTAMP WHERE id = ?', [rating, comment, existing.id])
+    } else {
+      await run('INSERT INTO reviews (product_id, user_id, rating, comment) VALUES (?, ?, ?, ?)', [productId, req.user.id, rating, comment])
+    }
+  })
   res.status(201).json({ ok: true })
 })
 

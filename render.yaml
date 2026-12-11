@@ -32,11 +32,11 @@ services:
       - key: ADMIN_PASSWORD
         sync: false
 
-      # Base de datos MySQL en Aiven (los datos están en la página del servicio, "Connection information")
+      # Base de datos en TiDB Cloud (botón "Connect" de la base mitienda)
       - key: DB_HOST
-        sync: false
+        value: gateway01.us-east-1.prod.aws.tidbcloud.com
       - key: DB_PORT
-        sync: false
+        value: "4000"
       - key: DB_USER
         sync: false
       - key: DB_PASSWORD
@@ -45,18 +45,13 @@ services:
         value: mitienda
       - key: DB_SSL
         value: "true"
-      # "CA certificate" de Aiven: pegalo completo, desde -----BEGIN CERTIFICATE----- hasta -----END CERTIFICATE-----
-      - key: DB_CA_CERT
-        sync: false
 
-      # Fotos que subís desde el panel (Cloudinary > Dashboard / Settings > API Keys)
+      # Fotos que subís desde el panel (Cloudinary > Settings > API Keys)
       - key: CLOUDINARY_CLOUD_NAME
-        sync: false
+        value: q9fzcuji
       - key: CLOUDINARY_API_KEY
-        sync: false
+        value: "377449569826489"
       - key: CLOUDINARY_API_SECRET
         sync: false
 
-      # Opcional: Mercado Pago y emails (ver .env.example). Se pueden agregar después desde el panel de Render.
-      - key: MP_ACCESS_TOKEN
-        sync: false
+      # Mercado Pago y emails se agregan después desde el panel de Render (Environment), si los usás.
