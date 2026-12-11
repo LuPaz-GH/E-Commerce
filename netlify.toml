@@ -1,0 +1,17 @@
+# Instrucciones para Netlify: publica la tienda (lo que se ve en el navegador).
+# El servidor (la API) se publica aparte en Render.
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+  # Dirección del servidor publicado en Render. Cambiala por la tuya (sin "/" al final).
+  # También se puede cargar en Netlify: Site configuration > Environment variables.
+  VITE_API_URL = "https://mitienda-api.onrender.com"
+
+# La tienda tiene varias pantallas (/carrito, /producto/5, /admin...): siempre se sirve index.html.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { db } from '../db.js'
+import { all } from '../db.js'
 import { HttpError } from '../http.js'
 import { requireAuth } from '../auth.js'
 import { createOrder, cancelOrder, getOrder, getUser, applyPayment } from '../services.js'
@@ -9,8 +9,8 @@ import { sendOrderCreated, sendOrderPaid } from '../email.js'
 export const ordersRouter = Router()
 export const paymentsRouter = Router()
 
-function getOwnOrder(req, id) {
-  const order = getOrder(Number(id))
+async function getOwnOrder(req, id) {
+  const order = await getOrder(Number(id))
   if (!order || (order.user_id !== req.user.id && req.user.role !== 'admin')) {
     throw new HttpError(404, 'Pedido no encontrado.')
   }
@@ -23,7 +23,7 @@ ordersRouter.post('/', requireAuth, async (req, res) => {
     throw new HttpError(400, 'El pago con Mercado Pago no está disponible.')
   }
 
-  const order = createOrder({ userId: req.user.id, items, shipping, shippingMethod, paymentMethod, couponCode })
+  const order = await createOrder({ userId: req.user.id, items, shipping, shippingMethod, paymentMethod, couponCode })
 
   let paymentUrl = null
   if (paymentMethod === 'mercadopago') {
@@ -31,7 +31,7 @@ ordersRouter.post('/', requireAuth, async (req, res) => {
       paymentUrl = await createPaymentLink(order)
     } catch (err) {
       console.error('Error al crear el pago en Mercado Pago:', err)
-      cancelOrder(order.id)
+      await cancelOrder(order.id)
       throw new HttpError(502, 'No se pudo iniciar el pago con Mercado Pago. Intentá de nuevo en unos minutos.')
     }
   }
@@ -40,43 +40,43 @@ ordersRouter.post('/', requireAuth, async (req, res) => {
   res.status(201).json({ order, paymentUrl })
 })
 
-ordersRouter.get('/mine', requireAuth, (req, res) => {
-  const ids = db.prepare('SELECT id FROM orders WHERE user_id = ? ORDER BY id DESC').all(req.user.id)
-  res.json(ids.map(({ id }) => getOrder(id)))
+ordersRouter.get('/mine', requireAuth, async (req, res) => {
+  const ids = await all('SELECT id FROM orders WHERE user_id = ? ORDER BY id DESC', [req.user.id])
+  res.json(await Promise.all(ids.map(({ id }) => getOrder(id))))
 })
 
-ordersRouter.get('/:id', requireAuth, (req, res) => {
-  res.json(getOwnOrder(req, req.params.id))
+ordersRouter.get('/:id', requireAuth, async (req, res) => {
+  res.json(await getOwnOrder(req, req.params.id))
 })
 
 // Generar de nuevo el link de pago (si el cliente no terminó de pagar).
 ordersRouter.post('/:id/pay', requireAuth, async (req, res) => {
-  const order = getOwnOrder(req, req.params.id)
+  const order = await getOwnOrder(req, req.params.id)
   if (order.payment_method !== 'mercadopago' || order.status !== 'pendiente' || !mercadoPagoEnabled) {
     throw new HttpError(400, 'Este pedido no se puede pagar con Mercado Pago.')
   }
   res.json({ paymentUrl: await createPaymentLink(order) })
 })
 
-function registerPayment(order, payment) {
-  if (applyPayment(order, payment)) {
-    const paid = getOrder(order.id)
-    sendOrderPaid(paid, getUser(paid.user_id))
+async function registerPayment(order, payment) {
+  if (await applyPayment(order, payment)) {
+    const paid = await getOrder(order.id)
+    sendOrderPaid(paid, await getUser(paid.user_id))
   }
 }
 
 // Cuando el cliente vuelve de Mercado Pago, verificamos el pago con la API de Mercado Pago.
 paymentsRouter.post('/confirm', requireAuth, async (req, res) => {
-  const order = getOwnOrder(req, req.body?.orderId)
+  const order = await getOwnOrder(req, req.body?.orderId)
   const paymentId = String(req.body?.paymentId ?? '')
   if (mercadoPagoEnabled && /^\d+$/.test(paymentId)) {
     try {
-      registerPayment(order, await fetchPayment(paymentId))
+      await registerPayment(order, await fetchPayment(paymentId))
     } catch (err) {
       console.error('No se pudo verificar el pago:', err)
     }
   }
-  res.json(getOrder(order.id))
+  res.json(await getOrder(order.id))
 })
 
 // Aviso automático de Mercado Pago (requiere PUBLIC_API_URL con una dirección pública).
@@ -87,8 +87,8 @@ paymentsRouter.post('/webhook', async (req, res) => {
   if (mercadoPagoEnabled && type === 'payment' && /^\d+$/.test(String(id ?? ''))) {
     try {
       const payment = await fetchPayment(String(id))
-      const order = getOrder(Number(payment.external_reference))
-      if (order) registerPayment(order, payment)
+      const order = await getOrder(Number(payment.external_reference))
+      if (order) await registerPayment(order, payment)
     } catch (err) {
       console.error('Error procesando el aviso de Mercado Pago:', err)
     }

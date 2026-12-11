@@ -1,0 +1,62 @@
+# Instrucciones para Render: publica el servidor (la API). La tienda se publica aparte en Netlify.
+services:
+  - type: web
+    name: mitienda-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      # Render está detrás de un proxy: hace falta para limitar intentos por IP.
+      - key: TRUST_PROXY
+        value: "1"
+      # Clave para las sesiones: Render la inventa sola.
+      - key: JWT_SECRET
+        generateValue: true
+
+      # Dirección de la tienda en Netlify (por ejemplo https://mitienda.netlify.app)
+      - key: FRONTEND_URL
+        sync: false
+      # Dirección de este servidor en Render (por ejemplo https://mitienda-api.onrender.com)
+      - key: PUBLIC_API_URL
+        sync: false
+
+      # Usuario administrador que se crea la primera vez. ¡Usá una contraseña segura!
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+
+      # Base de datos MySQL en Aiven (los datos están en la página del servicio, "Connection information")
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        value: mitienda
+      - key: DB_SSL
+        value: "true"
+      # "CA certificate" de Aiven: pegalo completo, desde -----BEGIN CERTIFICATE----- hasta -----END CERTIFICATE-----
+      - key: DB_CA_CERT
+        sync: false
+
+      # Fotos que subís desde el panel (Cloudinary > Dashboard / Settings > API Keys)
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+
+      # Opcional: Mercado Pago y emails (ver .env.example). Se pueden agregar después desde el panel de Render.
+      - key: MP_ACCESS_TOKEN
+        sync: false

@@ -1,8 +1,11 @@
 # MiTienda
 
-Tienda online hecha con React + Bootstrap (tienda) y Node + Express + SQLite (servidor).
+Tienda online hecha con React + Bootstrap (tienda) y Node + Express + MySQL (servidor).
 
 ## Cómo usarla
+
+Necesitás **MySQL** instalado en tu compu. Copiá `.env.example` como `.env` (si no lo tenés) y completá
+`DB_PASSWORD` con la contraseña de tu MySQL. La base `mitienda` se crea sola.
 
 ```bash
 npm install
@@ -16,8 +19,11 @@ Abrí http://localhost:5180. El comando levanta la tienda y el servidor (puerto 
 - **Clientes:** se registran desde *Ingresar → Registrate*.
 - **Cupón de prueba:** `BIENVENIDA10` (10% de descuento). Se puede borrar desde el panel.
 
-La base de datos es el archivo `server/tienda.db` y las fotos subidas quedan en `server/uploads/`. Se crean solos la
-primera vez, con productos, zonas de envío y un cupón de ejemplo. Para empezar de cero, borralos con el servidor apagado.
+La primera vez se cargan productos, zonas de envío y un cupón de ejemplo. Las fotos que subís desde el panel van a
+Cloudinary si está configurado, o a `server/uploads/` si no.
+
+**¿Venías usando la versión con SQLite (`server/tienda.db`)?** Para pasar esos datos a MySQL:
+`npm run importar-sqlite -- --confirmar` (reemplaza lo que haya en la base MySQL).
 
 ## Qué incluye
 
@@ -43,6 +49,8 @@ Los cambios se ven al instante.
 
 | Qué | Variables |
 | --- | --- |
+| Base de datos MySQL | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL`, `DB_CA_CERT` |
+| Fotos (Cloudinary) | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` |
 | Mercado Pago | `MP_ACCESS_TOKEN` |
 | Envío de emails | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `ADMIN_NOTIFY_EMAIL` |
 | Seguridad | `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
@@ -75,26 +83,32 @@ Cuando el cliente vuelve de Mercado Pago, el servidor consulta el pago a Mercado
 En producción, poné en `PUBLIC_API_URL` la dirección pública del sitio para que Mercado Pago avise de los pagos
 aunque el cliente cierre la ventana antes de volver.
 
-## Publicar
+## Publicar (gratis): Netlify + Render + Aiven + Cloudinary
 
-La tienda y el servidor se publican juntos: el servidor entrega la tienda compilada y la API en el mismo puerto.
+| Parte | Dónde | Archivo |
+| --- | --- | --- |
+| La tienda (lo que se ve) | Netlify | `netlify.toml` |
+| El servidor (la API) | Render | `render.yaml` |
+| La base de datos | Aiven (MySQL gratis) | — |
+| Las fotos | Cloudinary | — |
 
-**Con Docker** (Railway, Render, Fly.io, un VPS...): el `Dockerfile` ya está listo. Hay que:
+1. **Aiven:** creá un servicio MySQL gratis. De "Connection information" anotá host, puerto, usuario y contraseña, y
+   descargá el **CA certificate**.
+2. **Cloudinary:** de tu cuenta anotá *Cloud name*, *API Key* y *API Secret*.
+3. **Render:** *New > Blueprint*, elegí este repositorio (usa `render.yaml`). Completá las variables que pide:
+   los datos de Aiven (`DB_...`, el certificado completo en `DB_CA_CERT`), los de Cloudinary, `ADMIN_EMAIL` /
+   `ADMIN_PASSWORD` (¡no uses admin123!), y por ahora `FRONTEND_URL` y `PUBLIC_API_URL` con cualquier valor.
+   Cuando termine, copiá la dirección que te da Render (ej. `https://mitienda-api.onrender.com`).
+4. **Netlify:** importá el mismo repositorio. En `netlify.toml` (o en *Environment variables* de Netlify) poné
+   `VITE_API_URL` = la dirección de Render. Publicá y copiá la dirección de Netlify.
+5. **De vuelta en Render:** `FRONTEND_URL` = la dirección de Netlify y `PUBLIC_API_URL` = la de Render. Guardá
+   (Render reinicia solo).
 
-1. Montar un **disco persistente en `/data`** (ahí quedan la base de datos y las fotos; sin disco se borran en cada
-   actualización).
-2. Cargar las variables de `.env.example` en el panel del hosting. Obligatorias: `JWT_SECRET` (texto largo al azar),
-   `ADMIN_EMAIL`, `ADMIN_PASSWORD`, y `FRONTEND_URL` / `PUBLIC_API_URL` con la dirección https del sitio
-   (por ejemplo `https://www.mitienda.com.ar`).
-3. Conectar tu dominio y activar https (los hostings mencionados lo hacen solos).
+En el plan gratis de Render el servidor "se duerme" tras 15 minutos sin visitas: la primera visita después tarda
+cerca de un minuto. Para vender de verdad conviene un plan pago (los datos ya están en Aiven y Cloudinary, no hay que
+mover nada).
 
-**Sin Docker** (un servidor con Node 22.13 o más nuevo):
-
-```bash
-npm ci
-npm run build
-NODE_ENV=production npm start
-```
+**Con Docker** (Railway, Fly.io, un VPS...): el `Dockerfile` también sirve; hace falta un MySQL y las mismas variables.
 
 Antes de abrir la tienda al público:
 
@@ -103,4 +117,4 @@ Antes de abrir la tienda al público:
 - [ ] Configurar el envío de emails y el Access Token de **producción** de Mercado Pago.
 - [ ] Cargar tus productos y fotos, y tus zonas de envío.
 - [ ] Hacer una compra de prueba completa.
-- [ ] Programar copias de seguridad del disco `/data`.
+- [ ] Programar copias de seguridad de la base de datos (Aiven tiene backups automáticos; revisá cuántos días guarda tu plan).

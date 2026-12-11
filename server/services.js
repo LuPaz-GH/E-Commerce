@@ -1,6 +1,10 @@
-import { db, transaction } from './db.js'
+import { all, get, run, transaction } from './db.js'
 import { HttpError, ars, requiredText, optionalText, integer } from './http.js'
 import { getSettings } from './settings.js'
+import { PUBLIC_API_URL } from './config.js'
+
+/** "/uploads/foto.jpg" -> "https://mi-api.onrender.com/uploads/foto.jpg" (si la tienda está en otra dirección). */
+export const absoluteUrl = (url) => (PUBLIC_API_URL && url.startsWith('/uploads/') ? PUBLIC_API_URL + url : url)
 
 export const ORDER_STATUSES = ['pendiente', 'pagado', 'enviado', 'entregado', 'cancelado']
 export const PAYMENT_METHODS = ['mercadopago', 'transferencia', 'efectivo']
@@ -16,39 +20,35 @@ const parseJSON = (s, fallback) => {
 
 // ---------- Productos ----------
 
-/** Agrega fotos, variantes y calificación promedio a filas de la tabla products. */
-function hydrateProducts(rows) {
+/** Agrega fotos, variantes, unidades vendidas y calificación promedio a filas de la tabla products. */
+async function hydrateProducts(rows) {
   if (rows.length === 0) return []
   const ids = rows.map((r) => r.id)
-  const marks = ids.map(() => '?').join(',')
-  const variants = db
-    .prepare(`SELECT id, product_id, name, stock FROM product_variants WHERE product_id IN (${marks}) ORDER BY position, id`)
-    .all(...ids)
-  const ratings = db
-    .prepare(`SELECT product_id, ROUND(AVG(rating), 1) AS avg, COUNT(*) AS count FROM reviews WHERE product_id IN (${marks}) GROUP BY product_id`)
-    .all(...ids)
-  // Unidades vendidas (pedidos no cancelados), para "Más vendidos".
-  const sales = db
-    .prepare(
+  const [variants, ratings, sales] = await Promise.all([
+    all('SELECT id, product_id, name, stock FROM product_variants WHERE product_id IN (?) ORDER BY position, id', [ids]),
+    all('SELECT product_id, ROUND(AVG(rating), 1) AS avg, COUNT(*) AS count FROM reviews WHERE product_id IN (?) GROUP BY product_id', [ids]),
+    // Unidades vendidas (pedidos no cancelados), para "Más vendidos".
+    all(
       `SELECT oi.product_id, SUM(oi.quantity) AS sold FROM order_items oi JOIN orders o ON o.id = oi.order_id
-       WHERE o.status != 'cancelado' AND oi.product_id IN (${marks}) GROUP BY oi.product_id`
-    )
-    .all(...ids)
+       WHERE o.status != 'cancelado' AND oi.product_id IN (?) GROUP BY oi.product_id`,
+      [ids]
+    ),
+  ])
 
   return rows.map((r) => {
     const rating = ratings.find((x) => x.product_id === r.id)
     return {
       ...r,
-      sold: sales.find((x) => x.product_id === r.id)?.sold ?? 0,
-      images: parseJSON(r.images, []),
+      sold: Number(sales.find((x) => x.product_id === r.id)?.sold ?? 0),
+      images: parseJSON(r.images, []).map(absoluteUrl),
       variants: variants.filter((v) => v.product_id === r.id).map(({ id, name, stock }) => ({ id, name, stock })),
-      rating: { avg: rating?.avg ?? 0, count: rating?.count ?? 0 },
+      rating: { avg: Number(rating?.avg ?? 0), count: Number(rating?.count ?? 0) },
     }
   })
 }
 
-export const listProducts = () => hydrateProducts(db.prepare('SELECT * FROM products ORDER BY id').all())
-export const getProduct = (id) => hydrateProducts(db.prepare('SELECT * FROM products WHERE id = ?').all(id))[0] ?? null
+export const listProducts = async () => hydrateProducts(await all('SELECT * FROM products ORDER BY id'))
+export const getProduct = async (id) => (await hydrateProducts(await all('SELECT * FROM products WHERE id = ?', [id])))[0] ?? null
 
 export function parseProductInput(body = {}) {
   const images = (Array.isArray(body.images) ? body.images : [])
@@ -90,60 +90,57 @@ export function parseProductInput(body = {}) {
 }
 
 /** Si el producto tiene variantes, su stock es la suma del stock de las variantes. */
-function syncStock(productId) {
-  db.prepare(
-    `UPDATE products SET stock = (SELECT SUM(stock) FROM product_variants WHERE product_id = ?)
-     WHERE id = ? AND EXISTS (SELECT 1 FROM product_variants WHERE product_id = ?)`
-  ).run(productId, productId, productId)
+async function syncStock(productId) {
+  const row = await get('SELECT COUNT(*) AS n, COALESCE(SUM(stock), 0) AS total FROM product_variants WHERE product_id = ?', [productId])
+  if (Number(row.n) > 0) await run('UPDATE products SET stock = ? WHERE id = ?', [Number(row.total), productId])
 }
 
 export function saveProduct(input, id = null) {
-  return transaction(() => {
+  return transaction(async () => {
     let productId = id
     const values = [input.name, input.category, input.price, input.compare_at_price ?? null, input.stock, JSON.stringify(input.images), input.description]
     if (id) {
-      const { changes } = db
-        .prepare('UPDATE products SET name = ?, category = ?, price = ?, compare_at_price = ?, stock = ?, images = ?, description = ? WHERE id = ?')
-        .run(...values, id)
-      if (!changes) throw new HttpError(404, 'Producto no encontrado.')
+      const exists = await get('SELECT id FROM products WHERE id = ?', [id])
+      if (!exists) throw new HttpError(404, 'Producto no encontrado.')
+      await run('UPDATE products SET name = ?, category = ?, price = ?, compare_at_price = ?, stock = ?, images = ?, description = ? WHERE id = ?', [...values, id])
     } else {
-      const { lastInsertRowid } = db
-        .prepare('INSERT INTO products (name, category, price, compare_at_price, stock, images, description) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(...values)
-      productId = Number(lastInsertRowid)
+      const { insertId } = await run(
+        'INSERT INTO products (name, category, price, compare_at_price, stock, images, description) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        values
+      )
+      productId = insertId
     }
 
-    const existing = db.prepare('SELECT id FROM product_variants WHERE product_id = ?').all(productId).map((v) => v.id)
+    const existing = (await all('SELECT id FROM product_variants WHERE product_id = ?', [productId])).map((v) => v.id)
     const kept = new Set()
-    input.variants.forEach((v, position) => {
+    for (const [position, v] of input.variants.entries()) {
       if (v.id && existing.includes(v.id)) {
-        db.prepare('UPDATE product_variants SET name = ?, stock = ?, position = ? WHERE id = ?').run(v.name, v.stock, position, v.id)
+        await run('UPDATE product_variants SET name = ?, stock = ?, position = ? WHERE id = ?', [v.name, v.stock, position, v.id])
         kept.add(v.id)
       } else {
-        db.prepare('INSERT INTO product_variants (product_id, name, stock, position) VALUES (?, ?, ?, ?)').run(productId, v.name, v.stock, position)
+        await run('INSERT INTO product_variants (product_id, name, stock, position) VALUES (?, ?, ?, ?)', [productId, v.name, v.stock, position])
       }
-    })
-    for (const variantId of existing) {
-      if (!kept.has(variantId)) db.prepare('DELETE FROM product_variants WHERE id = ?').run(variantId)
     }
-    syncStock(productId)
+    const removed = existing.filter((variantId) => !kept.has(variantId))
+    if (removed.length) await run('DELETE FROM product_variants WHERE id IN (?)', [removed])
+    await syncStock(productId)
     return productId
   })
 }
 
-export function hasPurchased(userId, productId) {
-  return Boolean(
-    db.prepare(
-      `SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
-       WHERE o.user_id = ? AND oi.product_id = ? AND o.status IN (${PAID_STATUSES.map(() => '?').join(',')}) LIMIT 1`
-    ).get(userId, productId, ...PAID_STATUSES)
+export async function hasPurchased(userId, productId) {
+  const row = await get(
+    `SELECT 1 AS ok FROM order_items oi JOIN orders o ON o.id = oi.order_id
+     WHERE o.user_id = ? AND oi.product_id = ? AND o.status IN (?) LIMIT 1`,
+    [userId, productId, PAID_STATUSES]
   )
+  return Boolean(row)
 }
 
 // ---------- Cupones ----------
 
-export function applyCoupon(code, subtotal) {
-  const coupon = db.prepare('SELECT * FROM coupons WHERE code = ?').get(String(code ?? '').trim())
+export async function applyCoupon(code, subtotal) {
+  const coupon = await get('SELECT * FROM coupons WHERE code = ?', [String(code ?? '').trim()])
   if (!coupon || !coupon.active) throw new HttpError(400, 'El cupón no existe o no está activo.')
   if (coupon.expires_at && new Date() > new Date(`${coupon.expires_at}T23:59:59-03:00`)) {
     throw new HttpError(400, 'El cupón está vencido.')
@@ -166,7 +163,7 @@ export function parseZip(zip) {
 }
 
 /** Calcula el costo de envío. `amount` es el total de productos (ya con descuento). */
-export function quoteShipping({ method, zip, amount }) {
+export async function quoteShipping({ method, zip, amount }) {
   if (method === 'retiro') {
     if (!getSettings().pickupAddress) throw new HttpError(400, 'El retiro en el local no está disponible.')
     return { cost: 0, zone: 'Retiro en el local', days: '', free: false }
@@ -175,9 +172,7 @@ export function quoteShipping({ method, zip, amount }) {
 
   const zipNumber = parseZip(zip)
   if (zipNumber === null) throw new HttpError(400, 'Ingresá un código postal válido (4 números).')
-  const zone = db
-    .prepare('SELECT * FROM shipping_zones WHERE ? BETWEEN zip_from AND zip_to ORDER BY (zip_to - zip_from) LIMIT 1')
-    .get(zipNumber)
+  const zone = await get('SELECT * FROM shipping_zones WHERE ? BETWEEN zip_from AND zip_to ORDER BY (zip_to - zip_from) LIMIT 1', [zipNumber])
   if (!zone) throw new HttpError(400, 'Por el momento no hacemos envíos a ese código postal.')
 
   const { freeShippingFrom } = getSettings()
@@ -187,20 +182,18 @@ export function quoteShipping({ method, zip, amount }) {
 
 // ---------- Pedidos ----------
 
-export function getOrder(id) {
-  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id)
+export async function getOrder(id) {
+  const order = await get('SELECT * FROM orders WHERE id = ?', [id])
   if (!order) return null
   return {
     ...order,
-    items: db
-      .prepare('SELECT product_id, variant_id, variant_name, name, price, quantity FROM order_items WHERE order_id = ? ORDER BY id')
-      .all(id),
+    items: await all('SELECT product_id, variant_id, variant_name, name, price, quantity FROM order_items WHERE order_id = ? ORDER BY id', [id]),
   }
 }
 
-export const getUser = (id) => db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(id)
+export const getUser = (id) => get('SELECT id, name, email, role FROM users WHERE id = ?', [id])
 
-export function createOrder({ userId, items, shipping = {}, shippingMethod, paymentMethod, couponCode }) {
+export async function createOrder({ userId, items, shipping = {}, shippingMethod, paymentMethod, couponCode }) {
   if (!Array.isArray(items) || items.length === 0) throw new HttpError(400, 'El carrito está vacío.')
   if (items.length > 100) throw new HttpError(400, 'El pedido tiene demasiados productos.')
   if (!PAYMENT_METHODS.includes(paymentMethod)) throw new HttpError(400, 'Elegí un método de pago válido.')
@@ -227,10 +220,15 @@ export function createOrder({ userId, items, shipping = {}, shippingMethod, paym
   }
 
   // Precios, stock, descuentos y envío salen de la base de datos, nunca del navegador.
-  return transaction(() => {
+  return transaction(async () => {
+    // Bloquea el stock de estos productos hasta terminar, así dos compras simultáneas no venden la misma unidad.
+    const productIds = [...new Set([...lines.values()].map((l) => l.productId))]
+    await all('SELECT id FROM products WHERE id IN (?) FOR UPDATE', [productIds])
+    await all('SELECT id FROM product_variants WHERE product_id IN (?) FOR UPDATE', [productIds])
+
     const resolved = []
     for (const { productId, variantId, quantity } of lines.values()) {
-      const product = getProduct(productId)
+      const product = await getProduct(productId)
       if (!product) throw new HttpError(409, 'Un producto de tu carrito ya no está disponible.')
       let variant = null
       if (product.variants.length) {
@@ -247,32 +245,31 @@ export function createOrder({ userId, items, shipping = {}, shippingMethod, paym
     }
 
     const subtotal = resolved.reduce((acc, l) => acc + l.product.price * l.quantity, 0)
-    const { coupon, discount } = couponCode ? applyCoupon(couponCode, subtotal) : { coupon: null, discount: 0 }
-    const quote = quoteShipping({ method: shippingMethod, zip: ship.zip, amount: subtotal - discount })
+    const { coupon, discount } = couponCode ? await applyCoupon(couponCode, subtotal) : { coupon: null, discount: 0 }
+    const quote = await quoteShipping({ method: shippingMethod, zip: ship.zip, amount: subtotal - discount })
     const total = subtotal - discount + quote.cost
 
-    const { lastInsertRowid } = db
-      .prepare(
-        `INSERT INTO orders (user_id, payment_method, subtotal, discount, coupon_code, shipping_method, shipping_zone,
-           shipping_cost, total, ship_name, ship_phone, ship_address, ship_city, ship_zip)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(userId, paymentMethod, subtotal, discount, coupon?.code ?? null, shippingMethod, quote.zone,
-        quote.cost, total, ship.name, ship.phone, ship.address, ship.city, ship.zip)
-    const orderId = Number(lastInsertRowid)
+    const { insertId: orderId } = await run(
+      `INSERT INTO orders (user_id, payment_method, subtotal, discount, coupon_code, shipping_method, shipping_zone,
+         shipping_cost, total, ship_name, ship_phone, ship_address, ship_city, ship_zip)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [userId, paymentMethod, subtotal, discount, coupon?.code ?? null, shippingMethod, quote.zone,
+        quote.cost, total, ship.name, ship.phone, ship.address, ship.city, ship.zip]
+    )
 
     for (const { product, variant, quantity } of resolved) {
-      db.prepare(
-        'INSERT INTO order_items (order_id, product_id, variant_id, variant_name, name, price, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(orderId, product.id, variant?.id ?? null, variant?.name ?? null, product.name, product.price, quantity)
+      await run(
+        'INSERT INTO order_items (order_id, product_id, variant_id, variant_name, name, price, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [orderId, product.id, variant?.id ?? null, variant?.name ?? null, product.name, product.price, quantity]
+      )
       if (variant) {
-        db.prepare('UPDATE product_variants SET stock = stock - ? WHERE id = ?').run(quantity, variant.id)
-        syncStock(product.id)
+        await run('UPDATE product_variants SET stock = stock - ? WHERE id = ?', [quantity, variant.id])
+        await syncStock(product.id)
       } else {
-        db.prepare('UPDATE products SET stock = stock - ? WHERE id = ?').run(quantity, product.id)
+        await run('UPDATE products SET stock = stock - ? WHERE id = ?', [quantity, product.id])
       }
     }
-    if (coupon) db.prepare('UPDATE coupons SET uses = uses + 1 WHERE id = ?').run(coupon.id)
+    if (coupon) await run('UPDATE coupons SET uses = uses + 1 WHERE id = ?', [coupon.id])
 
     return getOrder(orderId)
   })
@@ -280,31 +277,36 @@ export function createOrder({ userId, items, shipping = {}, shippingMethod, paym
 
 /** Cancela un pedido: devuelve el stock y el uso del cupón. Devuelve false si ya estaba cancelado. */
 export function cancelOrder(id) {
-  return transaction(() => {
-    const order = getOrder(id)
+  return transaction(async () => {
+    const order = await get('SELECT * FROM orders WHERE id = ? FOR UPDATE', [id])
     if (!order || order.status === 'cancelado') return false
-    for (const item of order.items) {
+    const items = await all('SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?', [id])
+    for (const item of items) {
       if (item.variant_id != null) {
-        db.prepare('UPDATE product_variants SET stock = stock + ? WHERE id = ?').run(item.quantity, item.variant_id)
+        await run('UPDATE product_variants SET stock = stock + ? WHERE id = ?', [item.quantity, item.variant_id])
       } else if (item.product_id != null) {
-        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(item.quantity, item.product_id)
+        await run('UPDATE products SET stock = stock + ? WHERE id = ?', [item.quantity, item.product_id])
       }
-      if (item.product_id != null) syncStock(item.product_id)
+      if (item.product_id != null) await syncStock(item.product_id)
     }
     if (order.coupon_code) {
-      db.prepare('UPDATE coupons SET uses = MAX(uses - 1, 0) WHERE code = ?').run(order.coupon_code)
+      await run('UPDATE coupons SET uses = GREATEST(uses - 1, 0) WHERE code = ?', [order.coupon_code])
     }
-    db.prepare("UPDATE orders SET status = 'cancelado' WHERE id = ?").run(id)
+    await run("UPDATE orders SET status = 'cancelado' WHERE id = ?", [id])
     return true
   })
 }
 
 /** Marca el pedido como pagado si Mercado Pago confirma el pago. Devuelve true si cambió. */
-export function applyPayment(order, payment) {
+export async function applyPayment(order, payment) {
   if (String(payment.external_reference) !== String(order.id)) return false
-  if (payment.status !== 'approved' || order.status !== 'pendiente') return false
-  db.prepare("UPDATE orders SET status = 'pagado', payment_id = ? WHERE id = ?").run(String(payment.id), order.id)
-  return true
+  if (payment.status !== 'approved') return false
+  // Solo si sigue pendiente (si llegan dos avisos a la vez, lo marca uno solo).
+  const { changes } = await run("UPDATE orders SET status = 'pagado', payment_id = ? WHERE id = ? AND status = 'pendiente'", [
+    String(payment.id),
+    order.id,
+  ])
+  return changes > 0
 }
 
 // ---------- Importación de productos (planilla de Excel) ----------
@@ -329,11 +331,11 @@ const blank = (v) => v === undefined || v === null || String(v).trim() === ''
  * descripcion, fotos, opciones. Si ya existe un producto con el mismo nombre, se actualiza.
  * Fotos, descripción u opciones vacías mantienen lo que el producto ya tenía.
  */
-export function prepareImport(rows) {
+export async function prepareImport(rows) {
   if (!Array.isArray(rows) || rows.length === 0) throw new HttpError(400, 'La planilla no tiene productos.')
   if (rows.length > 2000) throw new HttpError(400, 'Se pueden importar hasta 2000 productos por vez.')
 
-  const byName = new Map(listProducts().map((p) => [p.name.trim().toLowerCase(), p]))
+  const byName = new Map((await listProducts()).map((p) => [p.name.trim().toLowerCase(), p]))
   const seen = new Set()
 
   return rows.map((raw, i) => {
@@ -385,12 +387,12 @@ export function prepareImport(rows) {
 
 /** Guarda las filas válidas, todas juntas (si algo falla, no se guarda ninguna). */
 export function runImport(prepared) {
-  return transaction(() => {
+  return transaction(async () => {
     let created = 0
     let updated = 0
     for (const r of prepared) {
       if (r.error) continue
-      saveProduct(r.input, r.id)
+      await saveProduct(r.input, r.id)
       if (r.id) updated++
       else created++
     }

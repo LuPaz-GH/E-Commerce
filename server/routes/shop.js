@@ -2,7 +2,7 @@
 import crypto from 'node:crypto'
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { db } from '../db.js'
+import { run } from '../db.js'
 import { HttpError, isEmail, requiredText, optionalText } from '../http.js'
 import { applyCoupon, quoteShipping } from '../services.js'
 import { mercadoPagoEnabled } from '../mercadopago.js'
@@ -19,6 +19,9 @@ const limiter = rateLimit({
   message: { error: 'Demasiados intentos. Probá de nuevo en unos minutos.' },
 })
 
+// Para que Render sepa que el servidor está vivo.
+router.get('/health', (req, res) => res.json({ ok: true }))
+
 router.get('/config', (req, res) => {
   const s = getSettings()
   res.json({
@@ -32,17 +35,17 @@ router.get('/config', (req, res) => {
 })
 
 // El monto solo se usa para mostrar si el envío es gratis; al confirmar el pedido se recalcula todo.
-router.get('/shipping/quote', (req, res) => {
-  res.json(quoteShipping({ method: 'envio', zip: req.query.zip, amount: Number(req.query.amount) || 0 }))
+router.get('/shipping/quote', async (req, res) => {
+  res.json(await quoteShipping({ method: 'envio', zip: req.query.zip, amount: Number(req.query.amount) || 0 }))
 })
 
-router.post('/coupons/validate', limiter, (req, res) => {
-  const { coupon, discount } = applyCoupon(req.body?.code, Number(req.body?.subtotal) || 0)
+router.post('/coupons/validate', limiter, async (req, res) => {
+  const { coupon, discount } = await applyCoupon(req.body?.code, Number(req.body?.subtotal) || 0)
   res.json({ code: coupon.code, type: coupon.type, value: coupon.value, discount })
 })
 
 // Botón de arrepentimiento: no requiere cuenta, para que sea tan fácil como comprar.
-router.post('/withdrawals', limiter, (req, res) => {
+router.post('/withdrawals', limiter, async (req, res) => {
   const email = String(req.body?.email ?? '').trim().toLowerCase()
   if (!isEmail(email)) throw new HttpError(400, 'Ingresá un email válido.')
   const request = {
@@ -53,8 +56,9 @@ router.post('/withdrawals', limiter, (req, res) => {
     phone: optionalText(req.body?.phone, 40),
     reason: optionalText(req.body?.reason, 2000),
   }
-  db.prepare('INSERT INTO withdrawal_requests (code, order_number, name, email, phone, reason) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(request.code, request.order_number, request.name, request.email, request.phone, request.reason)
+  await run('INSERT INTO withdrawal_requests (code, order_number, name, email, phone, reason) VALUES (?, ?, ?, ?, ?, ?)', [
+    request.code, request.order_number, request.name, request.email, request.phone, request.reason,
+  ])
   sendWithdrawal(request)
   res.status(201).json({ code: request.code })
 })

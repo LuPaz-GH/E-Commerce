@@ -8,7 +8,8 @@ RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev
 
-# La base de datos y las fotos subidas se guardan en /data: montá ahí un disco persistente.
+# Necesita un MySQL (variables DB_...) y Cloudinary para las fotos (ver .env.example).
+# Sin Cloudinary, las fotos se guardan en /data/uploads: montá ahí un disco persistente.
 ENV NODE_ENV=production DATA_DIR=/data PORT=3001
 VOLUME /data
 EXPOSE 3001

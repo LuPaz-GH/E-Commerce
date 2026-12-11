@@ -1,6 +1,6 @@
 // Datos iniciales: se cargan solo si las tablas están vacías.
 import bcrypt from 'bcryptjs'
-import { db } from './db.js'
+import { get, run, transaction } from './db.js'
 import { saveProduct } from './services.js'
 import { sampleImages as img, sampleOffers } from './sampleImages.js'
 import { catalog } from './catalog.js'
@@ -30,51 +30,59 @@ const zones = [
   { name: 'Resto del país', zip_from: 1000, zip_to: 9999, cost: 9500, days: '3 a 7 días hábiles' },
 ]
 
-export function seedDatabase() {
-  if (db.prepare('SELECT COUNT(*) AS n FROM products').get().n === 0) {
-    for (const p of products) saveProduct({ variants: [], stock: 0, compare_at_price: sampleOffers[p.name]?.[1] ?? null, ...p })
+const count = async (table) => Number((await get(`SELECT COUNT(*) AS n FROM ${table}`)).n)
+
+export async function seedDatabase() {
+  if ((await count('products')) === 0) {
+    await transaction(async () => {
+      for (const p of products) await saveProduct({ variants: [], stock: 0, compare_at_price: sampleOffers[p.name]?.[1] ?? null, ...p })
+    })
     console.log(`Se cargaron ${products.length} productos de ejemplo.`)
   }
 
   // Catálogo ampliado de ejemplo: se carga una sola vez (si después borrás productos, no vuelven).
-  // Para no cargarlo, poné SAMPLE_CATALOG=false en el .env antes del primer arranque.
-  if (!db.prepare("SELECT 1 FROM settings WHERE key = 'sample_catalog'").get()) {
+  // Para no cargarlo, poné SAMPLE_CATALOG=false antes del primer arranque.
+  if (!(await get("SELECT name FROM settings WHERE name = 'sample_catalog'"))) {
     if (process.env.SAMPLE_CATALOG !== 'false') {
-      const exists = db.prepare('SELECT 1 FROM products WHERE name = ?')
-      let added = 0
-      for (const p of catalog) {
-        if (exists.get(p.name)) continue
-        saveProduct({ variants: [], ...p })
-        added++
-      }
+      console.log('Cargando el catálogo de ejemplo (la primera vez puede tardar un minuto)...')
+      const added = await transaction(async () => {
+        let n = 0
+        for (const p of catalog) {
+          if (await get('SELECT id FROM products WHERE name = ?', [p.name])) continue
+          await saveProduct({ variants: [], ...p })
+          n++
+        }
+        return n
+      })
       if (added) console.log(`Se cargaron ${added} productos del catálogo de ejemplo.`)
     }
-    db.prepare("INSERT INTO settings (key, value) VALUES ('sample_catalog', datetime('now'))").run()
+    await run("INSERT INTO settings (name, value) VALUES ('sample_catalog', ?)", [new Date().toISOString()])
   }
 
-  if (db.prepare('SELECT COUNT(*) AS n FROM shipping_zones').get().n === 0) {
-    const insert = db.prepare('INSERT INTO shipping_zones (name, zip_from, zip_to, cost, days) VALUES (?, ?, ?, ?, ?)')
-    for (const z of zones) insert.run(z.name, z.zip_from, z.zip_to, z.cost, z.days)
+  if ((await count('shipping_zones')) === 0) {
+    for (const z of zones) {
+      await run('INSERT INTO shipping_zones (name, zip_from, zip_to, cost, days) VALUES (?, ?, ?, ?, ?)', [z.name, z.zip_from, z.zip_to, z.cost, z.days])
+    }
   }
 
-  if (db.prepare('SELECT COUNT(*) AS n FROM coupons').get().n === 0) {
-    db.prepare("INSERT INTO coupons (code, type, value) VALUES ('BIENVENIDA10', 'percent', 10)").run()
+  if ((await count('coupons')) === 0) {
+    await run("INSERT INTO coupons (code, type, value) VALUES ('BIENVENIDA10', 'percent', 10)")
   }
 
-  if (!db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) {
+  if (!(await get("SELECT id FROM users WHERE role = 'admin'"))) {
     const email = (process.env.ADMIN_EMAIL || 'admin@mitienda.com').trim().toLowerCase()
     const password = process.env.ADMIN_PASSWORD || 'admin123'
-    db.prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')").run(
+    await run("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')", [
       'Administrador',
       email,
-      bcrypt.hashSync(password, 10)
-    )
+      await bcrypt.hash(password, 10),
+    ])
     console.log(`Usuario administrador creado: ${email}`)
   }
 
   // Aviso si el administrador sigue con la contraseña de ejemplo.
-  const admin = db.prepare("SELECT password_hash FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").get()
-  if (admin && bcrypt.compareSync('admin123', admin.password_hash)) {
+  const admin = await get("SELECT password_hash FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
+  if (admin && (await bcrypt.compare('admin123', admin.password_hash))) {
     console.warn('ATENCIÓN: el administrador usa la contraseña de ejemplo "admin123". Cambiala antes de publicar la tienda.')
   }
 }

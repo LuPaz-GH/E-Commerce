@@ -1,40 +1,45 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import path from 'node:path'
 import { Router } from 'express'
 import multer from 'multer'
-import { db } from '../db.js'
+import { v2 as cloudinary } from 'cloudinary'
+import { all, get, run } from '../db.js'
 import { HttpError, requiredText, optionalText, integer } from '../http.js'
 import { requireAdmin } from '../auth.js'
-import { ORDER_STATUSES, getOrder, getUser, cancelOrder, prepareImport, runImport } from '../services.js'
+import { ORDER_STATUSES, getOrder, getUser, cancelOrder, prepareImport, runImport, absoluteUrl } from '../services.js'
 import { getSettings, parseSettings, saveSettings } from '../settings.js'
 import { sendOrderPaid, sendOrderStatus } from '../email.js'
-import { UPLOADS_DIR } from '../config.js'
+import { UPLOADS_DIR, cloudinaryConfig, cloudinaryEnabled } from '../config.js'
 
 const router = Router()
 router.use(requireAdmin)
 
 // ---------- Pedidos ----------
-router.get('/orders', (req, res) => {
-  const rows = db
-    .prepare('SELECT o.id, u.name AS customer_name, u.email AS customer_email FROM orders o JOIN users u ON u.id = o.user_id ORDER BY o.id DESC')
-    .all()
-  res.json(rows.map((r) => ({ ...getOrder(r.id), customer_name: r.customer_name, customer_email: r.customer_email })))
+router.get('/orders', async (req, res) => {
+  const rows = await all(
+    'SELECT o.id, u.name AS customer_name, u.email AS customer_email FROM orders o JOIN users u ON u.id = o.user_id ORDER BY o.id DESC'
+  )
+  const orders = await Promise.all(
+    rows.map(async (r) => ({ ...(await getOrder(r.id)), customer_name: r.customer_name, customer_email: r.customer_email }))
+  )
+  res.json(orders)
 })
 
-router.patch('/orders/:id', (req, res) => {
+router.patch('/orders/:id', async (req, res) => {
   const id = Number(req.params.id)
   const status = req.body?.status
   if (!ORDER_STATUSES.includes(status)) throw new HttpError(400, 'Estado inválido.')
-  const order = getOrder(id)
+  const order = await getOrder(id)
   if (!order) throw new HttpError(404, 'Pedido no encontrado.')
   if (order.status === status) return res.json(order)
   if (order.status === 'cancelado') throw new HttpError(400, 'Un pedido cancelado no se puede reactivar.')
 
-  if (status === 'cancelado') cancelOrder(id)
-  else db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(status, id)
+  if (status === 'cancelado') await cancelOrder(id)
+  else await run('UPDATE orders SET status = ? WHERE id = ?', [status, id])
 
-  const updated = getOrder(id)
-  const customer = getUser(updated.user_id)
+  const updated = await getOrder(id)
+  const customer = await getUser(updated.user_id)
   if (status === 'pagado') sendOrderPaid(updated, customer)
   else sendOrderStatus(updated, customer)
   res.json(updated)
@@ -42,15 +47,15 @@ router.patch('/orders/:id', (req, res) => {
 
 // ---------- Configuración de la tienda ----------
 router.get('/settings', (req, res) => res.json(getSettings()))
-router.put('/settings', (req, res) => res.json(saveSettings(parseSettings(req.body))))
+router.put('/settings', async (req, res) => res.json(await saveSettings(parseSettings(req.body))))
 
 // ---------- Importar productos desde una planilla ----------
 // Con dryRun: true solo valida y devuelve qué pasaría con cada fila, sin guardar nada.
-router.post('/products/import', (req, res) => {
-  const prepared = prepareImport(req.body?.rows)
+router.post('/products/import', async (req, res) => {
+  const prepared = await prepareImport(req.body?.rows)
   const summary = prepared.map(({ row, name, action, error }) => ({ row, name, action, error }))
   if (req.body?.dryRun) return res.json({ rows: summary })
-  const result = runImport(prepared)
+  const result = await runImport(prepared)
   res.json({ ...result, failed: prepared.filter((r) => r.error).length, rows: summary })
 })
 
@@ -76,36 +81,38 @@ function parseCoupon(body = {}) {
   }
 }
 
-function checkCouponCode(code, exceptId = 0) {
-  if (db.prepare('SELECT 1 FROM coupons WHERE code = ? AND id != ?').get(code, exceptId)) {
+async function checkCouponCode(code, exceptId = 0) {
+  if (await get('SELECT 1 AS ok FROM coupons WHERE code = ? AND id != ?', [code, exceptId])) {
     throw new HttpError(409, 'Ya existe un cupón con ese código.')
   }
 }
 
-router.get('/coupons', (req, res) => res.json(db.prepare('SELECT * FROM coupons ORDER BY id DESC').all()))
+router.get('/coupons', async (req, res) => res.json(await all('SELECT * FROM coupons ORDER BY id DESC')))
 
-router.post('/coupons', (req, res) => {
+router.post('/coupons', async (req, res) => {
   const c = parseCoupon(req.body)
-  checkCouponCode(c.code)
-  const { lastInsertRowid } = db
-    .prepare('INSERT INTO coupons (code, type, value, min_purchase, max_uses, expires_at, active) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(c.code, c.type, c.value, c.min_purchase, c.max_uses, c.expires_at, c.active)
-  res.status(201).json(db.prepare('SELECT * FROM coupons WHERE id = ?').get(lastInsertRowid))
+  await checkCouponCode(c.code)
+  const { insertId } = await run(
+    'INSERT INTO coupons (code, type, value, min_purchase, max_uses, expires_at, active) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [c.code, c.type, c.value, c.min_purchase, c.max_uses, c.expires_at, c.active]
+  )
+  res.status(201).json(await get('SELECT * FROM coupons WHERE id = ?', [insertId]))
 })
 
-router.put('/coupons/:id', (req, res) => {
+router.put('/coupons/:id', async (req, res) => {
   const id = Number(req.params.id)
   const c = parseCoupon(req.body)
-  checkCouponCode(c.code, id)
-  const { changes } = db
-    .prepare('UPDATE coupons SET code = ?, type = ?, value = ?, min_purchase = ?, max_uses = ?, expires_at = ?, active = ? WHERE id = ?')
-    .run(c.code, c.type, c.value, c.min_purchase, c.max_uses, c.expires_at, c.active, id)
-  if (!changes) throw new HttpError(404, 'Cupón no encontrado.')
-  res.json(db.prepare('SELECT * FROM coupons WHERE id = ?').get(id))
+  await checkCouponCode(c.code, id)
+  if (!(await get('SELECT id FROM coupons WHERE id = ?', [id]))) throw new HttpError(404, 'Cupón no encontrado.')
+  await run(
+    'UPDATE coupons SET code = ?, type = ?, value = ?, min_purchase = ?, max_uses = ?, expires_at = ?, active = ? WHERE id = ?',
+    [c.code, c.type, c.value, c.min_purchase, c.max_uses, c.expires_at, c.active, id]
+  )
+  res.json(await get('SELECT * FROM coupons WHERE id = ?', [id]))
 })
 
-router.delete('/coupons/:id', (req, res) => {
-  db.prepare('DELETE FROM coupons WHERE id = ?').run(Number(req.params.id))
+router.delete('/coupons/:id', async (req, res) => {
+  await run('DELETE FROM coupons WHERE id = ?', [Number(req.params.id)])
   res.status(204).end()
 })
 
@@ -122,61 +129,85 @@ function parseZone(body = {}) {
   return zone
 }
 
-router.get('/shipping-zones', (req, res) => res.json(db.prepare('SELECT * FROM shipping_zones ORDER BY zip_to - zip_from, zip_from').all()))
+router.get('/shipping-zones', async (req, res) => res.json(await all('SELECT * FROM shipping_zones ORDER BY zip_to - zip_from, zip_from')))
 
-router.post('/shipping-zones', (req, res) => {
+router.post('/shipping-zones', async (req, res) => {
   const z = parseZone(req.body)
-  const { lastInsertRowid } = db
-    .prepare('INSERT INTO shipping_zones (name, zip_from, zip_to, cost, days) VALUES (?, ?, ?, ?, ?)')
-    .run(z.name, z.zip_from, z.zip_to, z.cost, z.days)
-  res.status(201).json(db.prepare('SELECT * FROM shipping_zones WHERE id = ?').get(lastInsertRowid))
+  const { insertId } = await run('INSERT INTO shipping_zones (name, zip_from, zip_to, cost, days) VALUES (?, ?, ?, ?, ?)', [
+    z.name, z.zip_from, z.zip_to, z.cost, z.days,
+  ])
+  res.status(201).json(await get('SELECT * FROM shipping_zones WHERE id = ?', [insertId]))
 })
 
-router.put('/shipping-zones/:id', (req, res) => {
+router.put('/shipping-zones/:id', async (req, res) => {
   const id = Number(req.params.id)
   const z = parseZone(req.body)
-  const { changes } = db
-    .prepare('UPDATE shipping_zones SET name = ?, zip_from = ?, zip_to = ?, cost = ?, days = ? WHERE id = ?')
-    .run(z.name, z.zip_from, z.zip_to, z.cost, z.days, id)
-  if (!changes) throw new HttpError(404, 'Zona no encontrada.')
-  res.json(db.prepare('SELECT * FROM shipping_zones WHERE id = ?').get(id))
+  if (!(await get('SELECT id FROM shipping_zones WHERE id = ?', [id]))) throw new HttpError(404, 'Zona no encontrada.')
+  await run('UPDATE shipping_zones SET name = ?, zip_from = ?, zip_to = ?, cost = ?, days = ? WHERE id = ?', [
+    z.name, z.zip_from, z.zip_to, z.cost, z.days, id,
+  ])
+  res.json(await get('SELECT * FROM shipping_zones WHERE id = ?', [id]))
 })
 
-router.delete('/shipping-zones/:id', (req, res) => {
-  db.prepare('DELETE FROM shipping_zones WHERE id = ?').run(Number(req.params.id))
+router.delete('/shipping-zones/:id', async (req, res) => {
+  await run('DELETE FROM shipping_zones WHERE id = ?', [Number(req.params.id)])
   res.status(204).end()
 })
 
 // ---------- Botón de arrepentimiento ----------
 const WITHDRAWAL_STATUSES = ['pendiente', 'en_proceso', 'resuelto']
 
-router.get('/withdrawals', (req, res) => res.json(db.prepare('SELECT * FROM withdrawal_requests ORDER BY id DESC').all()))
+router.get('/withdrawals', async (req, res) => res.json(await all('SELECT * FROM withdrawal_requests ORDER BY id DESC')))
 
-router.patch('/withdrawals/:id', (req, res) => {
+router.patch('/withdrawals/:id', async (req, res) => {
+  const id = Number(req.params.id)
   const status = req.body?.status
   if (!WITHDRAWAL_STATUSES.includes(status)) throw new HttpError(400, 'Estado inválido.')
-  const { changes } = db.prepare('UPDATE withdrawal_requests SET status = ? WHERE id = ?').run(status, Number(req.params.id))
-  if (!changes) throw new HttpError(404, 'Solicitud no encontrada.')
-  res.json(db.prepare('SELECT * FROM withdrawal_requests WHERE id = ?').get(Number(req.params.id)))
+  if (!(await get('SELECT id FROM withdrawal_requests WHERE id = ?', [id]))) throw new HttpError(404, 'Solicitud no encontrada.')
+  await run('UPDATE withdrawal_requests SET status = ? WHERE id = ?', [status, id])
+  res.json(await get('SELECT * FROM withdrawal_requests WHERE id = ?', [id]))
 })
 
 // ---------- Subida de imágenes ----------
-fs.mkdirSync(UPLOADS_DIR, { recursive: true })
+// Con Cloudinary configurado las fotos quedan en la nube (no se pierden al reiniciar Render).
+// Sin Cloudinary se guardan en la carpeta uploads (sirve para probar en tu compu).
 const EXTENSIONS = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' }
 
+if (cloudinaryEnabled) cloudinary.config({ ...cloudinaryConfig, secure: true })
+else fs.mkdirSync(UPLOADS_DIR, { recursive: true })
+
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: UPLOADS_DIR,
-    filename: (req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${EXTENSIONS[file.mimetype]}`),
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 10 },
   fileFilter: (req, file, cb) =>
     EXTENSIONS[file.mimetype] ? cb(null, true) : cb(new HttpError(400, 'Solo se permiten imágenes JPG, PNG, WEBP o GIF.')),
 })
 
-router.post('/uploads', upload.array('images', 10), (req, res) => {
+function uploadToCloudinary(file) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({ folder: 'mitienda/productos', resource_type: 'image' }, (err, result) =>
+      err ? reject(err) : resolve(result.secure_url)
+    )
+    stream.end(file.buffer)
+  })
+}
+
+async function saveLocally(file) {
+  const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${EXTENSIONS[file.mimetype]}`
+  await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), file.buffer)
+  return `/uploads/${filename}`
+}
+
+router.post('/uploads', upload.array('images', 10), async (req, res) => {
   if (!req.files?.length) throw new HttpError(400, 'No se recibió ninguna imagen.')
-  res.status(201).json({ urls: req.files.map((f) => `/uploads/${f.filename}`) })
+  let urls
+  try {
+    urls = await Promise.all(req.files.map((f) => (cloudinaryEnabled ? uploadToCloudinary(f) : saveLocally(f))))
+  } catch (err) {
+    console.error('Error al subir imágenes:', err)
+    throw new HttpError(502, 'No se pudieron subir las imágenes. Probá de nuevo en un rato.')
+  }
+  res.status(201).json({ urls: urls.map(absoluteUrl) })
 })
 
 export default router

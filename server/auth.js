@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import jwt from 'jsonwebtoken'
-import { db } from './db.js'
+import { get } from './db.js'
 import { isProduction } from './config.js'
 
 let SECRET = process.env.JWT_SECRET
@@ -18,21 +18,22 @@ export const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, role
 // "ver" permite invalidar todas las sesiones de un usuario (por ejemplo, al cambiar la contraseña).
 export const signToken = (user) => jwt.sign({ sub: String(user.id), ver: user.token_version }, SECRET, { expiresIn: '7d' })
 
-function userFromRequest(req) {
+async function userFromRequest(req) {
   const token = req.headers.authorization?.replace(/^Bearer /, '')
   if (!token) return undefined
+  let payload
   try {
-    const { sub, ver } = jwt.verify(token, SECRET)
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(sub))
-    if (user && (ver ?? 0) === user.token_version) return user
+    payload = jwt.verify(token, SECRET)
   } catch {
-    // token inválido o vencido
+    return null // token inválido o vencido
   }
+  const user = await get('SELECT * FROM users WHERE id = ?', [Number(payload.sub)])
+  if (user && (payload.ver ?? 0) === user.token_version) return user
   return null
 }
 
-export function requireAuth(req, res, next) {
-  const user = userFromRequest(req)
+export async function requireAuth(req, res, next) {
+  const user = await userFromRequest(req)
   if (user === undefined) return res.status(401).json({ error: 'Tenés que iniciar sesión.' })
   if (!user) return res.status(401).json({ error: 'Tu sesión venció. Iniciá sesión de nuevo.' })
   req.user = publicUser(user)
@@ -40,14 +41,14 @@ export function requireAuth(req, res, next) {
 }
 
 /** Como requireAuth, pero deja pasar a quien no inició sesión (req.user queda vacío). */
-export function optionalAuth(req, res, next) {
-  const user = userFromRequest(req)
+export async function optionalAuth(req, res, next) {
+  const user = await userFromRequest(req)
   if (user) req.user = publicUser(user)
   next()
 }
 
-export function requireAdmin(req, res, next) {
-  requireAuth(req, res, () => {
+export async function requireAdmin(req, res, next) {
+  await requireAuth(req, res, () => {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'No tenés permisos de administrador.' })
     next()
   })

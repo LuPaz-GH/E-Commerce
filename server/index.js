@@ -3,8 +3,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
 import helmet from 'helmet'
+import cors from 'cors'
 import multer from 'multer'
-import { PORT, UPLOADS_DIR, TRUST_PROXY, isProduction } from './config.js'
+import { PORT, UPLOADS_DIR, TRUST_PROXY, CORS_ORIGINS, isProduction, cloudinaryEnabled, dbConfig } from './config.js'
+import { initDatabase } from './db.js'
+import { loadSettings } from './settings.js'
 import { HttpError } from './http.js'
 import { seedDatabase } from './seed.js'
 import { mercadoPagoEnabled } from './mercadopago.js'
@@ -15,11 +18,23 @@ import productsRouter from './routes/products.js'
 import { ordersRouter, paymentsRouter } from './routes/orders.js'
 import adminRouter from './routes/admin.js'
 
-seedDatabase()
+// Conexión a MySQL, datos de la tienda y datos iniciales, antes de aceptar visitas.
+try {
+  await initDatabase()
+} catch (err) {
+  console.error(`No se pudo conectar a MySQL (${dbConfig.user}@${dbConfig.host}:${dbConfig.port}): ${err.message}`)
+  console.error('Revisá DB_HOST, DB_PORT, DB_USER, DB_PASSWORD y DB_NAME en el .env (o en las variables de Render).')
+  process.exit(1)
+}
+await loadSettings()
+await seedDatabase()
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const app = express()
 app.set('trust proxy', TRUST_PROXY)
+
+// La tienda (Netlify) y la API (Render) están en direcciones distintas: se habilita solo la de la tienda.
+app.use(cors({ origin: CORS_ORIGINS, maxAge: 86400 }))
 
 // Cabeceras de seguridad. Se permiten imágenes de cualquier sitio https (para fotos por link).
 app.use(
@@ -31,6 +46,8 @@ app.use(
         'upgrade-insecure-requests': isProduction ? [] : null,
       },
     },
+    // Permite que la tienda en otra dirección muestre las fotos guardadas en este servidor.
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 )
 // Las planillas de productos pueden ser grandes.
@@ -74,4 +91,6 @@ app.listen(PORT, () => {
   console.log(`API escuchando en http://localhost:${PORT}`)
   console.log(mercadoPagoEnabled ? 'Mercado Pago: activado' : 'Mercado Pago: desactivado (falta MP_ACCESS_TOKEN en .env)')
   console.log(emailEnabled ? 'Emails: activados' : 'Emails: se muestran en esta consola (falta configurar SMTP en .env)')
+  console.log(cloudinaryEnabled ? 'Fotos: se suben a Cloudinary' : 'Fotos: se guardan en server/uploads (configurá Cloudinary para publicar)')
+  console.log(`Base de datos: MySQL ${dbConfig.database} en ${dbConfig.host}`)
 })

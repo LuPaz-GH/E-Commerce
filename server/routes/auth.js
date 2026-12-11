@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import { rateLimit } from 'express-rate-limit'
-import { db, transaction } from '../db.js'
+import { get, run, transaction } from '../db.js'
 import { HttpError, isEmail, requiredText } from '../http.js'
 import { signToken, requireAuth, publicUser } from '../auth.js'
 import { sendPasswordReset } from '../email.js'
@@ -27,26 +27,28 @@ function checkPassword(password) {
   if (password.length > 200) throw new HttpError(400, 'La contraseña es demasiado larga.')
 }
 
-router.post('/register', limiter, (req, res) => {
+router.post('/register', limiter, async (req, res) => {
   const name = requiredText(req.body?.name, 'Ingresá tu nombre.', 100)
   const email = normalizeEmail(req.body?.email)
   const password = String(req.body?.password ?? '')
   if (!isEmail(email)) throw new HttpError(400, 'Ingresá un email válido.')
   checkPassword(password)
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+  if (await get('SELECT id FROM users WHERE email = ?', [email])) {
     throw new HttpError(409, 'Ya existe una cuenta con ese email.')
   }
 
-  const { lastInsertRowid } = db
-    .prepare('INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)')
-    .run(name, email, bcrypt.hashSync(password, 10))
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(lastInsertRowid)
+  const { insertId } = await run('INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)', [
+    name,
+    email,
+    await bcrypt.hash(password, 10),
+  ])
+  const user = await get('SELECT * FROM users WHERE id = ?', [insertId])
   res.status(201).json({ token: signToken(user), user: publicUser(user) })
 })
 
-router.post('/login', limiter, (req, res) => {
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(normalizeEmail(req.body?.email))
-  if (!user || !bcrypt.compareSync(String(req.body?.password ?? ''), user.password_hash)) {
+router.post('/login', limiter, async (req, res) => {
+  const user = await get('SELECT * FROM users WHERE email = ?', [normalizeEmail(req.body?.email)])
+  if (!user || !(await bcrypt.compare(String(req.body?.password ?? ''), user.password_hash))) {
     throw new HttpError(401, 'Email o contraseña incorrectos.')
   }
   res.json({ token: signToken(user), user: publicUser(user) })
@@ -55,32 +57,34 @@ router.post('/login', limiter, (req, res) => {
 router.get('/me', requireAuth, (req, res) => res.json(req.user))
 
 // Siempre responde lo mismo, exista o no la cuenta, para no revelar qué emails están registrados.
-router.post('/forgot', limiter, (req, res) => {
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(normalizeEmail(req.body?.email))
+router.post('/forgot', limiter, async (req, res) => {
+  const user = await get('SELECT * FROM users WHERE email = ?', [normalizeEmail(req.body?.email)])
   if (user) {
     const token = crypto.randomBytes(32).toString('hex')
-    db.prepare("INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?, ?, datetime('now', '+1 hour'))")
-      .run(user.id, sha256(token))
+    await run('INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?, ?, UTC_TIMESTAMP() + INTERVAL 1 HOUR)', [
+      user.id,
+      sha256(token),
+    ])
     sendPasswordReset(user, `${FRONTEND_URL}/restablecer?token=${token}`)
   }
   res.json({ ok: true })
 })
 
-router.post('/reset', limiter, (req, res) => {
+router.post('/reset', limiter, async (req, res) => {
   const password = String(req.body?.password ?? '')
   checkPassword(password)
-  const reset = db
-    .prepare("SELECT * FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at > datetime('now')")
-    .get(sha256(String(req.body?.token ?? '')))
+  const reset = await get('SELECT * FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at > UTC_TIMESTAMP()', [
+    sha256(String(req.body?.token ?? '')),
+  ])
   if (!reset) throw new HttpError(400, 'El link no es válido o ya venció. Pedí uno nuevo.')
 
-  transaction(() => {
+  const hash = await bcrypt.hash(password, 10)
+  await transaction(async () => {
     // Cambiar token_version cierra las sesiones abiertas en otros dispositivos.
-    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
-      .run(bcrypt.hashSync(password, 10), reset.user_id)
-    db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ?').run(reset.user_id)
+    await run('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', [hash, reset.user_id])
+    await run('UPDATE password_resets SET used = 1 WHERE user_id = ?', [reset.user_id])
   })
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(reset.user_id)
+  const user = await get('SELECT * FROM users WHERE id = ?', [reset.user_id])
   res.json({ token: signToken(user), user: publicUser(user) })
 })
 

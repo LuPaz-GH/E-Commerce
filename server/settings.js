@@ -1,7 +1,7 @@
 // Datos de la tienda que se pueden editar desde el panel (pestaña Configuración).
 // Los valores del .env se usan como valor inicial; lo que se guarda desde el panel tiene prioridad.
 // Las claves secretas (Mercado Pago, SMTP, JWT) quedan solo en el .env.
-import { db } from './db.js'
+import { get, run } from './db.js'
 import { HttpError, integer } from './http.js'
 import { store, FREE_SHIPPING_FROM, PICKUP_ADDRESS, TRANSFER_INFO, INSTALLMENTS } from './config.js'
 
@@ -21,19 +21,24 @@ const defaults = () => ({
   installments: INSTALLMENTS > 1 ? INSTALLMENTS : 0,
 })
 
+// Se guardan en memoria: se leen de la base al arrancar y se actualizan al guardar desde el panel.
 let cache = null
 
-export function getSettings() {
-  if (!cache) {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(KEY)
-    let saved = {}
-    try {
-      saved = row ? JSON.parse(row.value) : {}
-    } catch {
-      saved = {}
-    }
-    cache = { ...defaults(), ...saved }
+/** Lee los datos guardados. Se llama al arrancar el servidor. */
+export async function loadSettings() {
+  const row = await get('SELECT value FROM settings WHERE name = ?', [KEY])
+  let saved = {}
+  try {
+    saved = row ? JSON.parse(row.value) : {}
+  } catch {
+    saved = {}
   }
+  cache = { ...defaults(), ...saved }
+  return cache
+}
+
+export function getSettings() {
+  if (!cache) throw new Error('Los datos de la tienda todavía no se cargaron (falta llamar a loadSettings).')
   return cache
 }
 
@@ -79,11 +84,7 @@ export function parseSettings(body = {}) {
   }
 }
 
-export function saveSettings(values) {
-  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
-    KEY,
-    JSON.stringify(values)
-  )
-  cache = null
-  return getSettings()
+export async function saveSettings(values) {
+  await run('INSERT INTO settings (name, value) VALUES (?, ?) AS new ON DUPLICATE KEY UPDATE value = new.value', [KEY, JSON.stringify(values)])
+  return loadSettings()
 }
